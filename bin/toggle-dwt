@@ -1,0 +1,19 @@
+#!/bin/bash
+# cycle: normal -> typing -> off -> normal
+# tp-hotkey service starts before the graphical session env exists; pull it in fresh
+eval "$(systemctl --user show-environment | grep -E '^(DISPLAY|XAUTHORITY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS)=' | sed 's/^/export /')"
+ST=~/.local/state/tp-mode; mkdir -p ~/.local/state
+S=org.gnome.desktop.peripherals.touchpad
+cur=$(cat $ST 2>/dev/null || echo normal)
+case $cur in
+  normal) next=typing ;;
+  typing) next=off ;;
+  *)      next=normal ;;
+esac
+case $next in
+  normal) systemctl --user disable --now tp-typing-guard; gsettings set $S send-events enabled ;;
+  typing) gsettings set $S send-events enabled; systemctl --user enable --now tp-typing-guard ;;
+  off)    systemctl --user disable --now tp-typing-guard; gsettings set $S send-events disabled ;;
+esac
+echo $next > $ST
+~/.local/bin/tp-osd $next &

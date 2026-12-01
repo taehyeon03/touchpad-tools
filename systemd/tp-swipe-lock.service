@@ -1,0 +1,10 @@
+[Unit]
+Description=4-finger touchpad swipe down to lock screen
+
+[Service]
+ExecStart=%h/.local/bin/tp-swipe-lock
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

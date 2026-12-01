@@ -1,0 +1,9 @@
+[Unit]
+Description=Fn+F5 touchpad mode hotkey
+
+[Service]
+ExecStart=%h/.local/bin/tp-hotkey
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

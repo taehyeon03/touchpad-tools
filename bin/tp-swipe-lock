@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""4-finger swipe down on touchpad -> lock screen and turn display off.
+
+Reads the touchpad evdev node passively (no grab), so GNOME gestures and
+tp-typing-guard keep working. While tp-typing-guard grabs the pad we get no
+events, so a swipe while typing can't lock.
+
+env:
+  TP_LOCK_FINGERS  3 | 4 | 5     (default 4)
+  TP_LOCK_DIR      down | up     (default down)
+  TP_LOCK_DIST     0.0-1.0       fraction of pad height to travel (default 0.30)
+  TP_LOCK_DRYRUN   1             print instead of locking
+"""
+import fcntl, glob, os, struct, subprocess, sys, time
+
+FMT = 'llHHi'; SZ = struct.calcsize(FMT)
+EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
+ABS_X, ABS_Y = 0, 1
+TOOL = {3: 0x14e, 4: 0x14f, 5: 0x148}  # BTN_TOOL_TRIPLETAP / QUADTAP / QUINTTAP
+
+FINGERS = int(os.environ.get('TP_LOCK_FINGERS', 4))
+DIR = 1 if os.environ.get('TP_LOCK_DIR', 'down') == 'down' else -1
+DIST = float(os.environ.get('TP_LOCK_DIST', 0.30))
+DRY = os.environ.get('TP_LOCK_DRYRUN') == '1'
+COOLDOWN = 2.0
+
+
+def find_touchpad():
+    for d in sorted(glob.glob('/sys/class/input/event*/device/name')):
+        if 'Touchpad' in open(d).read():
+            return '/dev/input/' + d.split('/')[4]
+    sys.exit('no touchpad found')
+
+
+def abs_range(f, code):
+    buf = bytearray(24)
+    fcntl.ioctl(f, 0x80184540 + code, buf)  # EVIOCGABS(code)
+    _, lo, hi, *_ = struct.unpack('6i', buf)
+    return hi - lo
+
+
+def lock():
+    print('lock', flush=True)
+    if DRY:
+        return
+    # GNOME ScreenSaver.SetActive(true): locks and fades the screen to black.
+    r = subprocess.run(['busctl', '--user', 'call', 'org.gnome.Shell',
+                        '/org/gnome/ScreenSaver', 'org.gnome.ScreenSaver',
+                        'SetActive', 'b', 'true'], capture_output=True)
+    if r.returncode != 0:
+        subprocess.run(['loginctl', 'lock-session'])
+
+
+class Detector:
+    """Feed evdev events; returns True on the event that completes a swipe."""
+
+    def __init__(self, width, height):
+        self.need_y = DIST * height
+        self.max_x = 0.5 * self.need_y  # mostly vertical
+        self.tool = TOOL[FINGERS]
+        self.active = False
+        self.fired = False
+        self.x0 = self.y0 = self.x = self.y = None
+        self.last_fire = 0.0
+
+    def feed(self, t, c, v, now):
+        if t == EV_KEY and c == self.tool:
+            self.active = v == 1
+            self.fired = False
+            self.x0 = self.y0 = None  # re-anchor on next position
+        elif t == EV_ABS and c == ABS_X:
+            self.x = v
+        elif t == EV_ABS and c == ABS_Y:
+            self.y = v
+        elif t == EV_SYN and self.active and not self.fired and self.y is not None:
+            if self.y0 is None:
+                self.x0, self.y0 = self.x, self.y
+                return False
+            dy = (self.y - self.y0) * DIR
+            dx = abs((self.x or 0) - (self.x0 or 0))
+            if dy >= self.need_y and dx <= self.max_x and now - self.last_fire > COOLDOWN:
+                self.fired = True
+                self.last_fire = now
+                return True
+        return False
+
+
+def main():
+    path = find_touchpad()
+    tp = open(path, 'rb', buffering=0)
+    det = Detector(abs_range(tp, ABS_X), abs_range(tp, ABS_Y))
+    print(f'{path}: {FINGERS}-finger swipe {"down" if DIR > 0 else "up"} -> lock', flush=True)
+    while True:
+        data = tp.read(SZ * 64)  # OSError on unplug/resume -> systemd restarts us
+        now = time.monotonic()
+        for i in range(0, len(data) - SZ + 1, SZ):
+            _, _, t, c, v = struct.unpack(FMT, data[i:i + SZ])
+            if det.feed(t, c, v, now):
+                lock()
+
+
+if __name__ == '__main__':
+    main()

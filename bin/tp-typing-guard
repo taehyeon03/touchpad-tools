@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Grab touchpad while typing; release IDLE seconds after last key."""
+import fcntl, os, select, struct, time, glob
+
+IDLE = 0.6
+EVIOCGRAB = 0x40044590
+MODS = {29, 42, 54, 56, 97, 100, 125, 126, 58}  # ctrl shift alt meta caps
+FMT = 'llHHi'; SZ = struct.calcsize(FMT)
+
+def find(name_part):
+    for d in glob.glob('/sys/class/input/event*/device/name'):
+        if name_part in open(d).read():
+            return '/dev/input/' + d.split('/')[4]
+
+def keyboards():
+    out = []
+    for n in glob.glob('/sys/class/input/event*'):
+        try:
+            words = open(n + '/device/capabilities/key').read().split()
+        except Exception:
+            continue
+        val = 0
+        for i, w in enumerate(reversed(words)):
+            val |= int(w, 16) << (64 * i)
+        if (val >> 30) & 1 and (val >> 38) & 1:  # KEY_A and KEY_L
+            out.append(open('/dev/input/' + os.path.basename(n), 'rb', buffering=0))
+    return out
+kbds = keyboards()
+LOG = open('/tmp/tp-guard.log', 'a', buffering=1)
+LOG.write('keyboards: %s\n' % [k.name for k in kbds])
+tp = open(find('Touchpad'), 'rb', buffering=0)
+grabbed = False; last = 0
+def grab(on):
+    global grabbed
+    if on != grabbed:
+        fcntl.ioctl(tp, EVIOCGRAB, 1 if on else 0); grabbed = on
+
+try:
+    while True:
+        timeout = max(0.01, last + IDLE - time.time()) if grabbed else None
+        r, _, _ = select.select(kbds, [], [], timeout)
+        if r:
+            data = r[0].read(SZ * 64) if len(r) == 1 else b''.join(f.read(SZ * 64) for f in r)
+            for i in range(0, len(data) - SZ + 1, SZ):
+                _, _, t, c, v = struct.unpack(FMT, data[i:i+SZ])
+                if t == 1 and v in (1, 2) and c not in MODS:
+                    last = time.time(); grab(True)
+        if grabbed and time.time() - last >= IDLE:
+            grab(False)
+finally:
+    try: grab(False)
+    except Exception: pass

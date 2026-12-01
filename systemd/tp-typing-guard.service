@@ -1,0 +1,9 @@
+[Unit]
+Description=Disable touchpad while typing
+
+[Service]
+ExecStart=%h/.local/bin/tp-typing-guard
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

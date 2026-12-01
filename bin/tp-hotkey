@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Fn+F5 (sends Ctrl+Super+F24, evdev 194) -> run toggle-dwt. GNOME can't grab F24."""
+import glob, os, select, struct, subprocess, time
+
+FMT = 'llHHi'; SZ = struct.calcsize(FMT)
+KEY_F24 = 194
+
+def keyboards():
+    out = []
+    for n in glob.glob('/sys/class/input/event*'):
+        try:
+            words = open(n + '/device/capabilities/key').read().split()
+        except Exception:
+            continue
+        val = 0
+        for i, w in enumerate(reversed(words)):
+            val |= int(w, 16) << (64 * i)
+        if (val >> 30) & 1 and (val >> 38) & 1:
+            out.append(open('/dev/input/' + os.path.basename(n), 'rb', buffering=0))
+    return out
+
+def rescan(cur):
+    # hotplug: Typeless / RustDesk create virtual keyboards after login
+    seen = {f.name for f in cur}
+    for f in keyboards():
+        if f.name in seen: f.close()
+        else: cur.append(f)
+
+kbds = []; last = 0
+while True:
+    rescan(kbds)
+    r, _, _ = select.select(kbds, [], [], 2)
+    for f in r:
+        try: data = f.read(SZ * 64)
+        except OSError:
+            kbds.remove(f); f.close(); continue
+        for i in range(0, len(data) - SZ + 1, SZ):
+            _, _, t, c, v = struct.unpack(FMT, data[i:i+SZ])
+            if t == 1 and c == KEY_F24 and v == 1:
+                print('F24 from', f.name, flush=True)
+                if time.time() - last > 0.6:
+                    last = time.time()
+                    subprocess.Popen([os.path.expanduser('~/.local/bin/toggle-dwt')])
